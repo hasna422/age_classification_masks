@@ -14,7 +14,7 @@ st.set_page_config(
 st.title("📊 Analyse des Images Organisées par Tranche d'Âge")
 
 # Chemin vers les données organisées
-data_path = "data/images_organisees"
+data_path = r"data\images_organisees"
 
 # Fonction pour compter les images dans le dossier organisé
 def count_organized_images(path):
@@ -22,7 +22,7 @@ def count_organized_images(path):
     total_images = 0
     
     # Tranches d'âge attendues
-    age_groups = ["1-18", "19-65", "66-110"]
+    age_groups = ["1-20", "21-50", "51-100"]
     
     for age_group in age_groups:
         age_path = os.path.join(path, age_group)
@@ -42,7 +42,7 @@ def count_organized_images(path):
 def get_detailed_stats(path):
     stats = []
     
-    for age_group in ["1-18", "19-65", "66-110"]:
+    for age_group in ["1-20", "21-50", "51-100"]:
         age_path = os.path.join(path, age_group)
         
         if os.path.exists(age_path):
@@ -60,21 +60,32 @@ def get_detailed_stats(path):
                 size_mb = size_bytes / (1024 * 1024)
                 total_size_mb += size_mb
                 
-                # Extraire l'âge du nom de fichier si possible
-                age = None
-                name_without_ext = os.path.splitext(img)[0]
-                if '_MALE_' in name_without_ext:
-                    try:
-                        age_part = name_without_ext.split('_MALE_')[-1]
-                        age = int(age_part.split('_')[0])
-                    except:
-                        pass
-                elif '_FEMALE_' in name_without_ext:
-                    try:
-                        age_part = name_without_ext.split('_FEMALE_')[-1]
-                        age = int(age_part.split('_')[0])
-                    except:
-                        pass
+                # Vérifier si l'image commence par "Screenshot"
+                if img.startswith('Screenshot'):
+                    # Pour les Screenshots, on met simplement la tranche d'âge
+                    age = f"({age_group})"
+                else:
+                    # Sinon, extraire l'âge du nom de fichier normalement
+                    age = None
+                    name_without_ext = os.path.splitext(img)[0]
+                    if '_MALE_' in name_without_ext:
+                        try:
+                            age_part = name_without_ext.split('_MALE_')[-1]
+                            age = int(age_part.split('_')[0])
+                        except:
+                            pass
+                    elif '_FEMALE_' in name_without_ext:
+                        try:
+                            age_part = name_without_ext.split('_FEMALE_')[-1]
+                            age = int(age_part.split('_')[0])
+                        except:
+                            pass
+                    else:
+                        try:
+                            age_part = name_without_ext.split('_NONE_')[-1]
+                            age = int(age_part.split('_')[0])
+                        except:
+                            pass   
                 
                 image_details.append({
                     'Nom': img,
@@ -191,16 +202,37 @@ if os.path.exists(data_path):
                     hide_index=True
                 )
                 
-                # Statistiques sur les âges extraits
+                # Statistiques sur les âges extraits (uniquement les âges numériques)
                 if details_df['Âge'].notna().any():
-                    ages = details_df['Âge'].dropna()
-                    col1, col2, col3 = st.columns(3)
-                    with col1:
-                        st.metric("Âge moyen", f"{ages.mean():.1f} ans")
-                    with col2:
-                        st.metric("Âge min", f"{ages.min():.0f} ans")
-                    with col3:
-                        st.metric("Âge max", f"{ages.max():.0f} ans")
+                    # Filtrer uniquement les âges numériques pour les statistiques
+                    numeric_ages = []
+                    screenshot_count = 0
+                    
+                    for value in details_df['Âge'].dropna():
+                        if isinstance(value, str) and value.startswith('Screenshot'):
+                            screenshot_count += 1
+                        elif isinstance(value, (int, float)):
+                            numeric_ages.append(value)
+                        elif isinstance(value, str) and value.isdigit():
+                            try:
+                                numeric_ages.append(int(value))
+                            except:
+                                pass
+                    
+                    # Afficher les statistiques des screenshots
+                    if screenshot_count > 0:
+                        st.info(f"📸 **{screenshot_count} image(s) Screenshot** (classées dans {stat['Tranche d\'âge']})")
+                    
+                    # Afficher les statistiques des âges numériques
+                    if numeric_ages:
+                        ages_series = pd.Series(numeric_ages)
+                        col1, col2, col3 = st.columns(3)
+                        with col1:
+                            st.metric("Âge moyen", f"{ages_series.mean():.1f} ans")
+                        with col2:
+                            st.metric("Âge min", f"{ages_series.min():.0f} ans")
+                        with col3:
+                            st.metric("Âge max", f"{ages_series.max():.0f} ans")
                 
                 # Graphique de répartition des tailles
                 if not details_df.empty:
@@ -228,19 +260,25 @@ if os.path.exists(data_path):
         **Structure des dossiers:**
         ```
         {data_path}/
-        ├── 1-18/
-        ├── 19-65/
-        ├── 66-110/
+        ├── 1-20/
+        ├── 21-50/
+        └── 51-100/
+        ```
+        
+        **Détection des Screenshots:**
+        - Les images commençant par "Screenshot" affichent leur tranche d'âge
+        - Exemple: "Screenshot (1-20)" pour un screenshot dans le dossier 1-20
         """)
     
     with col2:
         # Vérifier l'existence des dossiers
         folders_exist = []
-        for age_group in ["1-18", "19-65", "66-110"]:
+        for age_group in ["1-20", "21-50", "51-100"]:
             folder_path = os.path.join(data_path, age_group)
             exists = os.path.exists(folder_path)
             folders_exist.append({
                 "Dossier": age_group,
+                "Existe": "✅" if exists else "❌",
                 "Images": counts[age_group]
             })
         
@@ -291,7 +329,7 @@ else:
     
     # Option pour créer la structure si elle n'existe pas
     if st.button("Créer la structure de dossiers vide"):
-        for age_group in ["1-18", "19-65", "66-110"]:
+        for age_group in ["1-20", "21-50", "51-100"]:
             os.makedirs(os.path.join("data", "images_organisees", age_group), exist_ok=True)
         st.success("Structure de dossiers créée!")
         st.rerun()

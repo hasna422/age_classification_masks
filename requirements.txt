@@ -5,3 +5,5 @@ tensorflow
 albumentations
 torch
 flask
+imblearn
+tensorflow_addons

@@ -1,6 +1,6 @@
 """
-🎭 PIPELINE D'AUGMENTATION - VERSION FINALE
-Structure de sortie : dataset_augmente/train/, dataset_augmente/val/, dataset_augmente/test/
+🎭 PIPELINE D'AUGMENTATION OPTIMISÉ - Version 3 classes
+Classes: 1-20, 21-50, 51-100
 """
 
 import os
@@ -8,94 +8,156 @@ import cv2
 import numpy as np
 import pandas as pd
 import albumentations as A
-from albumentations.pytorch import ToTensorV2
 from sklearn.model_selection import train_test_split
 from tqdm import tqdm
 import random
 import shutil
 import json
-import warnings
 from pathlib import Path
 from datetime import datetime
 
-warnings.filterwarnings('ignore')
-
 # ============================================================
-#                      CONFIGURATION
+#                      CONFIGURATION - 3 CLASSES
 # ============================================================
 class Config:
-    """Configuration du pipeline"""
+    """Configuration pour 3 classes d'âge"""
     
-    # CHEMIN D'ENTRÉE (vos images actuelles)
-    DATA_PATH = Path("data/images_organisees")
+    # CHEMINS
+    DATA_PATH = Path("data\images_organisees")
+    DATASET_PATH = Path("data\dataset_augmente_3classes")
     
-    # CHEMIN DE SORTIE (le nouveau dossier que vous voulez)
-    DATASET_PATH = Path("dataset_augmente")  # NOUVEAU NOM
-    
-    # Dimensions des images
+    # Dimensions 
     IMG_SIZE = (224, 224)
     
-    # Répartition train/val/test
-    TRAIN_RATIO = 0.70   # 70% pour l'entraînement
-    VAL_RATIO = 0.15     # 15% pour la validation
-    TEST_RATIO = 0.15    # 15% pour le test
+    # Répartition
+    TRAIN_RATIO = 0.70
+    VAL_RATIO = 0.15
+    TEST_RATIO = 0.15
     
-    # Facteurs d'augmentation
-    AUG_FACTOR_TRAIN = 10   # Multiplicateur pour train
-    AUG_FACTOR_VAL = 3      # Multiplicateur pour val
-    AUG_FACTOR_TEST = 0     # Pas d'augmentation pour test
+    # Facteurs d'augmentation pour 3 classes
+    # Adaptez selon le nombre d'images par classe
+    AUG_FACTORS = {
+        '1-20': 4,      # Ajustez selon vos données
+        '21-50': 1,     # Ajustez selon vos données
+        '51-100': 4,    # Ajustez selon vos données
+    }
     
-    # Classes d'âge
-    CLASSES = ['1-10','11-20','21-30','31-40','41-50','51-60','61-70', '71-80','81-90','91-100','+101']
+    # Seuils de qualité ajustés
+    QUALITY_THRESHOLDS = {
+        'min_sharpness': 50.0,
+        'max_sharpness': 15000.0,
+        'min_brightness': 15.0,
+        'max_brightness': 240.0,
+        'min_contrast': 20.0
+    }
+    
+    # Classes d'âge (3 seulement)
+    CLASSES = ['1-20', '21-50', '51-100']
     
     # Seed pour reproductibilité
     SEED = 42
 
-# Initialisation
 np.random.seed(Config.SEED)
 random.seed(Config.SEED)
 
 # ============================================================
-#            TRANSFORMATIONS D'AUGMENTATION
+#           FONCTIONS D'ANALYSE DE QUALITÉ
 # ============================================================
-def get_augmentations():
-    """Définit les transformations d'augmentation"""
-    
-    # Pour l'entraînement : transformations variées
-    train_aug = A.Compose([
-        A.Resize(*Config.IMG_SIZE),
-        A.HorizontalFlip(p=0.5),
-        A.Rotate(limit=10, p=0.4),
-        A.RandomBrightnessContrast(brightness_limit=0.1, contrast_limit=0.1, p=0.5),
-        A.GaussianBlur(blur_limit=(3, 5), p=0.2),
-        A.GaussNoise(var_limit=(10, 30), p=0.2),
-        A.HueSaturationValue(hue_shift_limit=10, sat_shift_limit=20, val_shift_limit=20, p=0.3),
-        A.Normalize(
-            mean=[0.485, 0.456, 0.406],
-            std=[0.229, 0.224, 0.225]
-        )
-    ])
-    
-    # Pour validation/test : transformations minimales
-    val_aug = A.Compose([
-        A.Resize(*Config.IMG_SIZE),
-        A.Normalize(
-            mean=[0.485, 0.456, 0.406],
-            std=[0.229, 0.224, 0.225]
-        )
-    ])
-    
-    return train_aug, val_aug
+def calculate_sharpness(image):
+    """Calcule la netteté (variance de Laplacien)"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return cv2.Laplacian(gray, cv2.CV_64F).var()
+
+def calculate_brightness(image):
+    """Calcule la luminosité moyenne"""
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    return np.mean(hsv[:,:,2])
+
+def calculate_contrast(image):
+    """Calcule le contraste (écart-type)"""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return np.std(gray)
+
+def check_image_quality(image_path):
+    """Vérifie la qualité d'une image"""
+    try:
+        img = cv2.imread(str(image_path))
+        if img is None or img.size == 0:
+            return False, "Image vide ou corrompue"
+        
+        sharpness = calculate_sharpness(img)
+        brightness = calculate_brightness(img)
+        contrast = calculate_contrast(img)
+        
+        if sharpness < Config.QUALITY_THRESHOLDS['min_sharpness']:
+            return False, f"Netteté faible: {sharpness:.1f}"
+        if sharpness > Config.QUALITY_THRESHOLDS['max_sharpness']:
+            return False, f"Bruit excessif: {sharpness:.1f}"
+        if brightness < Config.QUALITY_THRESHOLDS['min_brightness']:
+            return False, f"Trop sombre: {brightness:.1f}"
+        if brightness > Config.QUALITY_THRESHOLDS['max_brightness']:
+            return False, f"Trop claire: {brightness:.1f}"
+        if contrast < Config.QUALITY_THRESHOLDS['min_contrast']:
+            return False, f"Contraste faible: {contrast:.1f}"
+        
+        return True, "OK"
+    except Exception as e:
+        return False, f"Erreur: {str(e)}"
 
 # ============================================================
-#            FONCTIONS DE GESTION DES DONNÉES
+#       TRANSFORMATIONS
 # ============================================================
-def collect_images():
-    """Collecte toutes les images depuis les dossiers"""
+def get_base_transform():
+    """Transformation de base (resize seulement) pour val/test"""
+    return A.Compose([
+        A.Resize(*Config.IMG_SIZE),
+    ])
+
+def get_train_augmentations(class_name):
+    """
+    Augmentations pour le train UNIQUEMENT
+    Adaptées aux 3 classes
+    """
+    
+    # Augmentations standards pour toutes les classes
+    # Vous pouvez différencier si une classe a des problèmes spécifiques
+    return A.Compose([
+        A.Resize(*Config.IMG_SIZE),
+        A.HorizontalFlip(p=0.5),
+        A.Rotate(limit=15, p=0.4),
+        A.RandomBrightnessContrast(
+            brightness_limit=0.15,
+            contrast_limit=0.15,
+            p=0.5
+        ),
+        A.GaussianBlur(blur_limit=(1, 3), p=0.2),
+        A.GaussNoise(var_limit=(5, 15), p=0.2),
+        A.HueSaturationValue(
+            hue_shift_limit=10,
+            sat_shift_limit=15,
+            val_shift_limit=15,
+            p=0.3
+        ),
+        A.ShiftScaleRotate(
+            shift_limit=0.05,
+            scale_limit=0.1,
+            rotate_limit=10,
+            p=0.3
+        ),
+    ])
+
+# ============================================================
+#            COLLECTE DES IMAGES
+# ============================================================
+def collect_images_with_quality_check():
+    """Collecte les images avec vérification de qualité"""
     images = []
     labels = []
+    quality_stats = {cls: {'total': 0, 'accepted': 0, 'rejected': 0} 
+                     for cls in Config.CLASSES}
     
-    print("🔍 Collecte des images...")
+    print("🔍 Collecte et vérification des images...")
+    print(f"   Classes recherchées: {', '.join(Config.CLASSES)}")
     
     for class_name in Config.CLASSES:
         class_path = Config.DATA_PATH / class_name
@@ -104,40 +166,106 @@ def collect_images():
             print(f"⚠️  Dossier manquant: {class_path}")
             continue
         
-        # Lister toutes les images
         for ext in ['*.jpg', '*.jpeg', '*.png', '*.bmp']:
             for img_path in class_path.glob(ext):
-                images.append(img_path)
-                labels.append(class_name)
+                quality_stats[class_name]['total'] += 1
+                
+                is_valid, reason = check_image_quality(img_path)
+                
+                if is_valid:
+                    images.append(img_path)
+                    labels.append(class_name)
+                    quality_stats[class_name]['accepted'] += 1
+                else:
+                    quality_stats[class_name]['rejected'] += 1
         
-        print(f"   ✅ {class_name}: {len([l for l in labels if l == class_name])} images")
+        accepted = quality_stats[class_name]['accepted']
+        rejected = quality_stats[class_name]['rejected']
+        total = quality_stats[class_name]['total']
+        
+        if total > 0:
+            accept_rate = (accepted / total) * 100
+            print(f"   ✅ {class_name:8s}: {accepted:4d} acceptées / {total:4d} total ({accept_rate:.1f}%) | {rejected} rejetées")
+        else:
+            print(f"   ⚠️  {class_name:8s}: Aucune image trouvée")
     
-    return images, labels
+    total_accepted = sum(stats['accepted'] for stats in quality_stats.values())
+    total_all = sum(stats['total'] for stats in quality_stats.values())
+    
+    if total_all > 0:
+        print(f"\n📊 TOTAL: {total_accepted} images valides / {total_all} totales ({(total_accepted/total_all)*100:.1f}%)")
+    
+    return images, labels, quality_stats
 
-def create_splits(images, labels):
-    """Divise les données en train/val/test"""
-    print("\n✂️  Division des données...")
+# ============================================================
+#            CRÉATION DES SPLITS
+# ============================================================
+def create_balanced_splits(images, labels):
+    """
+    Split AVANT l'augmentation (évite le data leakage)
+    """
+    print("\n⚖️  Création des splits (avant augmentation)...")
     
-    # Split initial : train vs (val + test)
-    X_train, X_temp, y_train, y_temp = train_test_split(
-        images, labels, 
-        test_size=Config.VAL_RATIO + Config.TEST_RATIO,
-        stratify=labels,
-        random_state=Config.SEED
-    )
+    # Grouper par classe
+    class_images = {cls: [] for cls in Config.CLASSES}
+    for img, label in zip(images, labels):
+        class_images[label].append(img)
     
-    # Split du temp en val et test
-    val_size = Config.VAL_RATIO / (Config.VAL_RATIO + Config.TEST_RATIO)
-    X_val, X_test, y_val, y_test = train_test_split(
-        X_temp, y_temp,
-        test_size=val_size,
-        stratify=y_temp,
-        random_state=Config.SEED
-    )
+    # Afficher la distribution
+    print("\n📊 Distribution par classe:")
+    for cls in Config.CLASSES:
+        print(f"   {cls:8s}: {len(class_images[cls]):4d} images")
     
-    print(f"   📊 Train: {len(X_train)} images")
-    print(f"   📊 Val: {len(X_val)} images")
-    print(f"   📊 Test: {len(X_test)} images")
+    X_train, X_val, X_test = [], [], []
+    y_train, y_val, y_test = [], [], []
+    
+    for cls in Config.CLASSES:
+        imgs = class_images[cls]
+        
+        if len(imgs) == 0:
+            print(f"⚠️  Classe {cls}: AUCUNE image!")
+            continue
+        
+        if len(imgs) < 5:
+            print(f"⚠️  Classe {cls}: seulement {len(imgs)} images - toutes mises dans train")
+            X_train.extend(imgs)
+            y_train.extend([cls] * len(imgs))
+            continue
+        
+        # Split en train et temp (val+test)
+        train_imgs, temp_imgs = train_test_split(
+            imgs, 
+            test_size=(Config.VAL_RATIO + Config.TEST_RATIO),
+            random_state=Config.SEED
+        )
+        
+        # Split temp en val et test
+        if len(temp_imgs) >= 2:
+            val_imgs, test_imgs = train_test_split(
+                temp_imgs,
+                test_size=Config.TEST_RATIO / (Config.VAL_RATIO + Config.TEST_RATIO),
+                random_state=Config.SEED
+            )
+        else:
+            # Si trop peu d'images, mettre au moins 1 dans val et 1 dans test
+            val_imgs = temp_imgs[:1]
+            test_imgs = temp_imgs[1:] if len(temp_imgs) > 1 else temp_imgs[:1]
+        
+        X_train.extend(train_imgs)
+        y_train.extend([cls] * len(train_imgs))
+        
+        X_val.extend(val_imgs)
+        y_val.extend([cls] * len(val_imgs))
+        
+        X_test.extend(test_imgs)
+        y_test.extend([cls] * len(test_imgs))
+        
+        print(f"   {cls:8s}: Train={len(train_imgs):3d} | Val={len(val_imgs):3d} | Test={len(test_imgs):3d}")
+    
+    print(f"\n📊 Totaux:")
+    print(f"   Train: {len(X_train):4d} images (seront augmentées)")
+    print(f"   Val:   {len(X_val):4d} images (originales uniquement)")
+    print(f"   Test:  {len(X_test):4d} images (originales uniquement)")
     
     return {
         'train': (X_train, y_train),
@@ -146,294 +274,255 @@ def create_splits(images, labels):
     }
 
 # ============================================================
-#            FONCTIONS D'AUGMENTATION
+#            TRAITEMENT DES SPLITS
 # ============================================================
-def augment_image(image, augmenter, num_copies):
-    """Crée plusieurs versions augmentées d'une image"""
-    augmented_images = []
+def process_train_split(image_paths, labels):
+    """Traite le split TRAIN avec augmentation"""
+    print("\n🔄 Traitement TRAIN (avec augmentation)...")
     
-    for i in range(num_copies):
-        augmented = augmenter(image=image)
-        augmented_images.append(augmented['image'])
+    output_dir = Config.DATASET_PATH / 'train'
+    total_saved = 0
     
-    return augmented_images
-
-def process_split(split_name, image_paths, labels, train_aug, val_aug):
-    """Traite un split complet (train, val ou test)"""
-    print(f"\n🔄 Traitement du split: {split_name.upper()}")
+    class_stats = {}
     
-    # Choisir l'augmentation et le facteur
-    if split_name == 'train':
-        augmenter = train_aug
-        num_copies = Config.AUG_FACTOR_TRAIN
-    elif split_name == 'val':
-        augmenter = val_aug
-        num_copies = Config.AUG_FACTOR_VAL
-    else:  # test
-        augmenter = val_aug
-        num_copies = Config.AUG_FACTOR_TEST
-    
-    total_images = 0
-    
-    # Traiter chaque classe
     for class_name in Config.CLASSES:
-        # Filtrer les images de cette classe
         class_indices = [i for i, label in enumerate(labels) if label == class_name]
-        
         if not class_indices:
             continue
         
         class_images = [image_paths[i] for i in class_indices]
+        num_aug = Config.AUG_FACTORS.get(class_name, 2)
         
-        print(f"   🎯 Classe {class_name}: {len(class_images)} images")
+        expected_total = len(class_images) * num_aug
+        print(f"   🎯 {class_name:8s}: {len(class_images):3d} images × {num_aug} = {expected_total} total")
         
-        # Créer le dossier de sortie
-        output_dir = Config.DATASET_PATH / split_name / class_name
-        output_dir.mkdir(parents=True, exist_ok=True)
+        class_dir = output_dir / class_name
+        class_dir.mkdir(parents=True, exist_ok=True)
         
-        # Traiter chaque image
-        for img_path in tqdm(class_images, desc=f"      {class_name}"):
+        augmenter = get_train_augmentations(class_name)
+        
+        saved_count = 0
+        for img_idx, img_path in enumerate(tqdm(class_images, desc=f"      {class_name}")):
             try:
-                # Charger l'image
                 img = cv2.imread(str(img_path))
                 if img is None:
                     continue
                 
-                # Convertir BGR -> RGB
-                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
                 
-                # Nom de base du fichier
-                filename = img_path.stem
-                
-                if num_copies > 0:
-                    # Créer des versions augmentées
-                    augmented_imgs = augment_image(img, augmenter, num_copies)
+                # Générer les versions augmentées
+                for aug_idx in range(num_aug):
+                    augmented = augmenter(image=img_rgb)
+                    aug_img = augmented['image']
                     
-                    # Sauvegarder chaque version
-                    for i, aug_img in enumerate(augmented_imgs):
-                        # Convertir pour sauvegarde
+                    # Normaliser et sauvegarder
+                    if aug_img.dtype != np.uint8:
                         if aug_img.max() <= 1.0:
                             aug_img = (aug_img * 255).astype(np.uint8)
-                        
-                        # Reconvertir en BGR pour OpenCV
-                        aug_img_bgr = cv2.cvtColor(aug_img, cv2.COLOR_RGB2BGR)
-                        
-                        # Nom du fichier
-                        if num_copies > 1:
-                            save_name = f"{filename}_aug_{i}.jpg"
                         else:
-                            save_name = f"{filename}.jpg"
-                        
-                        # Sauvegarder
-                        save_path = output_dir / save_name
-                        cv2.imwrite(str(save_path), aug_img_bgr)
-                        total_images += 1
-                else:
-                    # Pas d'augmentation, juste redimensionner
-                    img_resized = cv2.resize(img, Config.IMG_SIZE)
-                    img_bgr = cv2.cvtColor(img_resized, cv2.COLOR_RGB2BGR)
+                            aug_img = np.clip(aug_img, 0, 255).astype(np.uint8)
                     
-                    save_path = output_dir / f"{filename}.jpg"
-                    cv2.imwrite(str(save_path), img_bgr)
-                    total_images += 1
+                    aug_img_bgr = cv2.cvtColor(aug_img, cv2.COLOR_RGB2BGR)
+                    
+                    save_name = f"{img_path.stem}_{img_idx:04d}_aug{aug_idx:02d}.jpg"
+                    save_path = class_dir / save_name
+                    
+                    success = cv2.imwrite(str(save_path), aug_img_bgr, 
+                                         [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    if success:
+                        saved_count += 1
+                        total_saved += 1
                     
             except Exception as e:
-                print(f"      ⚠️  Erreur avec {img_path.name}: {e}")
-    
-    return total_images
-
-# ============================================================
-#            CRÉATION DE LA STRUCTURE
-# ============================================================
-def create_folder_structure():
-    """Crée la structure de dossiers dataset_augmente/"""
-    
-    print("📁 Création de la structure de dossiers...")
-    
-    # Supprimer le dossier existant s'il existe
-    if Config.DATASET_PATH.exists():
-        print("   🧹 Nettoyage du dossier précédent...")
-        shutil.rmtree(Config.DATASET_PATH)
-    
-    # Créer les dossiers principaux
-    Config.DATASET_PATH.mkdir(parents=True, exist_ok=True)
-    
-    # Créer les sous-dossiers train, val, test
-    for split in ['train', 'val', 'test']:
-        split_dir = Config.DATASET_PATH / split
-        split_dir.mkdir(exist_ok=True)
+                print(f"      ⚠️  Erreur sur {img_path.name}: {e}")
+                continue
         
-        # Créer les sous-dossiers pour chaque classe
-        for class_name in Config.CLASSES:
-            (split_dir / class_name).mkdir(exist_ok=True)
+        class_stats[class_name] = saved_count
+        print(f"      ✅ {saved_count} images sauvegardées")
     
-    print("   ✅ Structure créée:")
-    print(f"      {Config.DATASET_PATH}/")
-    print(f"      ├── train/")
-    print(f"      ├── val/")
-    print(f"      └── test/")
+    print(f"\n   ✅ TRAIN TOTAL: {total_saved} images")
+    return total_saved, class_stats
 
-# ============================================================
-#            GÉNÉRATION DE RAPPORTS
-# ============================================================
-def generate_report(stats):
-    """Génère un rapport des opérations"""
+def process_val_test_split(split_name, image_paths, labels):
+    """Traite VAL/TEST SANS augmentation (images originales)"""
+    print(f"\n🔄 Traitement {split_name.upper()} (sans augmentation)...")
     
-    print("\n" + "="*60)
-    print("📊 RAPPORT FINAL")
-    print("="*60)
+    output_dir = Config.DATASET_PATH / split_name
+    total_saved = 0
     
-    print(f"\n📁 DATASET CRÉÉ : {Config.DATASET_PATH}")
-    print("\n📈 STATISTIQUES :")
+    base_transform = get_base_transform()
     
-    total_original = sum(len(paths) for paths, _ in stats['splits'].values())
-    total_generated = sum(stats['counts'].values())
+    class_stats = {}
     
-    print(f"   Images originales : {total_original}")
-    print(f"   Images générées : {total_generated}")
-    print(f"   Facteur moyen : {total_generated/total_original:.1f}x")
+    for class_name in Config.CLASSES:
+        class_indices = [i for i, label in enumerate(labels) if label == class_name]
+        if not class_indices:
+            continue
+        
+        class_images = [image_paths[i] for i in class_indices]
+        print(f"   🎯 {class_name:8s}: {len(class_images)} images")
+        
+        class_dir = output_dir / class_name
+        class_dir.mkdir(parents=True, exist_ok=True)
+        
+        saved_count = 0
+        for img_idx, img_path in enumerate(tqdm(class_images, desc=f"      {class_name}")):
+            try:
+                img = cv2.imread(str(img_path))
+                if img is None:
+                    continue
+                
+                img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                
+                # Seulement resize, pas d'augmentation
+                transformed = base_transform(image=img_rgb)
+                trans_img = transformed['image']
+                
+                if trans_img.dtype != np.uint8:
+                    if trans_img.max() <= 1.0:
+                        trans_img = (trans_img * 255).astype(np.uint8)
+                    else:
+                        trans_img = np.clip(trans_img, 0, 255).astype(np.uint8)
+                
+                trans_img_bgr = cv2.cvtColor(trans_img, cv2.COLOR_RGB2BGR)
+                
+                save_name = f"{img_path.stem}_{img_idx:04d}.jpg"
+                save_path = class_dir / save_name
+                
+                success = cv2.imwrite(str(save_path), trans_img_bgr, 
+                                     [cv2.IMWRITE_JPEG_QUALITY, 95])
+                if success:
+                    saved_count += 1
+                    total_saved += 1
+                
+            except Exception as e:
+                print(f"      ⚠️  Erreur sur {img_path.name}: {e}")
+                continue
+        
+        class_stats[class_name] = saved_count
+        print(f"      ✅ {saved_count} images sauvegardées")
     
-    print("\n🎯 DISTRIBUTION PAR SPLIT :")
-    for split_name in ['train', 'val', 'test']:
-        count = stats['counts'].get(split_name, 0)
-        print(f"   {split_name.upper()} : {count} images")
-    
-    print("\n🏷️  DISTRIBUTION PAR CLASSE :")
-    
-    # Compter les images par classe
-    class_counts = {}
-    for split_name in ['train', 'val', 'test']:
-        split_dir = Config.DATASET_PATH / split_name
-        for class_name in Config.CLASSES:
-            class_dir = split_dir / class_name
-            if class_dir.exists():
-                count = len(list(class_dir.glob("*.jpg")))
-                if class_name not in class_counts:
-                    class_counts[class_name] = 0
-                class_counts[class_name] += count
-    
-    for class_name, count in class_counts.items():
-        print(f"   {class_name} : {count} images")
-    
-    print("\n⚙️  CONFIGURATION UTILISÉE :")
-    print(f"   Taille images : {Config.IMG_SIZE}")
-    print(f"   Facteur train : {Config.AUG_FACTOR_TRAIN}x")
-    print(f"   Facteur val : {Config.AUG_FACTOR_VAL}x")
-    print(f"   Répartition : {Config.TRAIN_RATIO*100}% train, "
-          f"{Config.VAL_RATIO*100}% val, {Config.TEST_RATIO*100}% test")
-    
-    print("\n✅ AUGMENTATION TERMINÉE AVEC SUCCÈS !")
-    print(f"\n📝 Votre dataset est prêt dans : {Config.DATASET_PATH}")
-    print("   Vous pouvez maintenant l'utiliser pour entraîner votre modèle !")
+    print(f"\n   ✅ {split_name.upper()} TOTAL: {total_saved} images")
+    return total_saved, class_stats
 
 # ============================================================
 #            FONCTION PRINCIPALE
 # ============================================================
 def main():
-    """Fonction principale du pipeline"""
+    """Pipeline principal"""
     
-    print("\n" + "="*60)
-    print("🚀 DÉMARRAGE DU PIPELINE D'AUGMENTATION")
-    print("="*60)
-    print(f"📅 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"🎯 Classes : {', '.join(Config.CLASSES)}")
-    print("="*60)
+    print("\n" + "="*70)
+    print("🚀 PIPELINE D'AUGMENTATION - 3 CLASSES D'ÂGE")
+    print("="*70)
+    print(f"📅 Classes: {', '.join(Config.CLASSES)}")
+    print(f"📏 Taille images: {Config.IMG_SIZE}")
+    print(f"📊 Ratio splits: Train={Config.TRAIN_RATIO} | Val={Config.VAL_RATIO} | Test={Config.TEST_RATIO}")
+    print("✅ Pas de data leakage (split avant augmentation)")
+    print("✅ Augmentation uniquement sur train")
+    print("="*70)
     
-    # Étape 1 : Créer la structure de dossiers
-    create_folder_structure()
+    # Créer structure
+    if Config.DATASET_PATH.exists():
+        print("\n🧹 Nettoyage de l'ancien dataset...")
+        shutil.rmtree(Config.DATASET_PATH)
+    Config.DATASET_PATH.mkdir(parents=True, exist_ok=True)
     
-    # Étape 2 : Collecter les images
-    images, labels = collect_images()
+    # 1. Collecter toutes les images
+    images, labels, quality_stats = collect_images_with_quality_check()
     
     if not images:
-        print("❌ Aucune image trouvée !")
-        print(f"   Vérifiez le chemin : {Config.DATA_PATH}")
-        return
+        print("\n❌ ERREUR: Aucune image valide trouvée!")
+        print("   Vérifiez que les dossiers existent:")
+        for cls in Config.CLASSES:
+            print(f"   - {Config.DATA_PATH / cls}")
+        return False
     
-    print(f"\n📦 Total d'images collectées : {len(images)}")
+    # 2. Split AVANT augmentation
+    splits = create_balanced_splits(images, labels)
     
-    # Étape 3 : Diviser en train/val/test
-    splits = create_splits(images, labels)
+    # 3. Traiter train avec augmentation
+    train_count, train_stats = process_train_split(*splits['train'])
     
-    # Étape 4 : Préparer les augmentations
-    train_aug, val_aug = get_augmentations()
+    # 4. Traiter val/test SANS augmentation
+    val_count, val_stats = process_val_test_split('val', *splits['val'])
+    test_count, test_stats = process_val_test_split('test', *splits['test'])
     
-    # Étape 5 : Traiter chaque split
-    stats = {
-        'splits': splits,
-        'counts': {},
-        'start_time': datetime.now()
-    }
+    # 5. Rapport final détaillé
+    print("\n" + "="*70)
+    print("📊 RAPPORT FINAL")
+    print("="*70)
     
-    for split_name in ['train', 'val', 'test']:
-        image_paths, split_labels = splits[split_name]
-        count = process_split(split_name, image_paths, split_labels, train_aug, val_aug)
-        stats['counts'][split_name] = count
+    print("\n🎯 RÉSUMÉ PAR SPLIT:")
+    print(f"   Train: {train_count:5d} images (augmentées)")
+    print(f"   Val:   {val_count:5d} images (originales)")
+    print(f"   Test:  {test_count:5d} images (originales)")
+    print(f"   TOTAL: {train_count + val_count + test_count:5d} images")
     
-    # Étape 6 : Calculer le temps
-    stats['end_time'] = datetime.now()
-    stats['duration'] = stats['end_time'] - stats['start_time']
+    print("\n📈 DISTRIBUTION PAR CLASSE:")
+    print(f"   {'Classe':<10} | {'Train':<8} | {'Val':<8} | {'Test':<8} | {'Total':<8}")
+    print("   " + "-"*60)
+    for cls in Config.CLASSES:
+        t = train_stats.get(cls, 0)
+        v = val_stats.get(cls, 0)
+        te = test_stats.get(cls, 0)
+        tot = t + v + te
+        print(f"   {cls:<10} | {t:<8} | {v:<8} | {te:<8} | {tot:<8}")
     
-    # Étape 7 : Générer le rapport
-    generate_report(stats)
-    
-    # Étape 8 : Sauvegarder la configuration
-    save_configuration()
-    
-    return True
-
-def save_configuration():
-    """Sauvegarde la configuration utilisée"""
+    # Sauvegarder config
     config_data = {
-        'data_path': str(Config.DATA_PATH),
-        'dataset_path': str(Config.DATASET_PATH),
+        'classes': Config.CLASSES,
         'image_size': Config.IMG_SIZE,
         'split_ratios': {
             'train': Config.TRAIN_RATIO,
             'val': Config.VAL_RATIO,
             'test': Config.TEST_RATIO
         },
-        'augmentation_factors': {
-            'train': Config.AUG_FACTOR_TRAIN,
-            'val': Config.AUG_FACTOR_VAL,
-            'test': Config.AUG_FACTOR_TEST
+        'augmentation_factors': Config.AUG_FACTORS,
+        'quality_thresholds': Config.QUALITY_THRESHOLDS,
+        'statistics': {
+            'train': {'total': train_count, 'per_class': train_stats},
+            'val': {'total': val_count, 'per_class': val_stats},
+            'test': {'total': test_count, 'per_class': test_stats}
         },
-        'classes': Config.CLASSES,
-        'seed': Config.SEED,
+        'note': 'Split effectué AVANT augmentation pour éviter le data leakage',
         'created_at': datetime.now().isoformat()
     }
     
-    config_file = Config.DATASET_PATH / "config.json"
+    config_file = Config.DATASET_PATH / 'config.json'
     with open(config_file, 'w', encoding='utf-8') as f:
-        json.dump(config_data, f, indent=4, ensure_ascii=False)
+        json.dump(config_data, f, indent=2, ensure_ascii=False)
     
-    print(f"\n💾 Configuration sauvegardée : {config_file}")
+    print(f"\n💾 Configuration sauvegardée: {config_file}")
+    
+    print("\n" + "="*70)
+    print("🎉 PIPELINE TERMINÉ AVEC SUCCÈS!")
+    print("="*70)
+    print(f"📁 Dataset créé: {Config.DATASET_PATH}")
+    print("\n📝 PROCHAINES ÉTAPES:")
+    print("   1. Vérifiez les images générées")
+    print("   2. Ajustez les facteurs d'augmentation si nécessaire")
+    print("   3. Lancez l'entraînement avec normalisation ImageNet")
+    print("   4. Surveillez les courbes train/val pour l'overfitting")
+    
+    return True
 
 # ============================================================
 #            POINT D'ENTRÉE
 # ============================================================
 if __name__ == "__main__":
-    # Vérifier les dépendances
     try:
         import albumentations
         import cv2
         import sklearn
-        print("✅ Toutes les dépendances sont installées")
+        print("✅ Toutes les dépendances sont installées\n")
     except ImportError as e:
-        print(f"❌ Dépendance manquante : {e}")
-        print("\n📦 Installation requise :")
+        print(f"❌ Dépendance manquante: {e}")
+        print("\n📦 Installation requise:")
         print("pip install albumentations opencv-python scikit-learn tqdm pandas")
         exit(1)
     
-    # Exécuter le pipeline
-    try:
-        success = main()
-        if success:
-            print("\n🎉 PIPELINE EXÉCUTÉ AVEC SUCCÈS !")
-            print("\n" + "="*60)
-        else:
-            print("\n❌ Le pipeline a rencontré des problèmes")
-    except Exception as e:
-        print(f"\n❌ ERREUR CRITIQUE : {e}")
-        import traceback
-        traceback.print_exc()
+    success = main()
+    
+    if not success:
+        print("\n❌ Le pipeline a rencontré des problèmes")
+        exit(1)

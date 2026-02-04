@@ -1,98 +1,67 @@
-"""
-Script de prédiction simple pour ResNet50
-"""
-import argparse
-import os
+import cv2
 import numpy as np
 import tensorflow as tf
-from tensorflow.keras.preprocessing import image
 from tensorflow.keras.applications.resnet50 import preprocess_input
-import json
-import matplotlib.pyplot as plt
 
-# Désactiver warnings
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-import warnings
-warnings.filterwarnings('ignore')
+# ===============================
+# 1. PARAMÈTRES
+# ===============================
+IMAGE_PATH = "data/test.png"
+MODEL_PATH = "models/resnet50_advanced_final.h5"
 
-def load_model_and_info():
-    """Charge le modèle et les informations"""
-    model_path = "models/resnet50_model.h5"
-    info_path = "models/model_info.json"
-    
-    if not os.path.exists(model_path):
-        print("❌ Modèle non trouvé. Exécutez d'abord l'entraînement.")
-        return None, None, None
-    
-    print("📦 Chargement du modèle...")
-    model = tf.keras.models.load_model(model_path)
-    
-    with open(info_path, 'r') as f:
-        info = json.load(f)
-    
-    return model, info['classes'], info['image_size']
+CLASSES = ['1-20', '21-50', '51-100']
+IMG_SIZE = (224, 224)
 
-def predict(image_path, model, classes, img_size):
-    """Fait une prédiction"""
-    if not os.path.exists(image_path):
-        print(f"❌ Image non trouvée: {image_path}")
-        return
-    
-    # Charger l'image
-    img = image.load_img(image_path, target_size=img_size)
-    img_array = image.img_to_array(img)
-    img_array = np.expand_dims(img_array, axis=0)
-    img_array = preprocess_input(img_array)
-    
-    # Prédiction
-    predictions = model.predict(img_array, verbose=0)
-    
-    # Résultats
-    pred_idx = np.argmax(predictions[0])
-    confidence = predictions[0][pred_idx]
-    
-    print(f"\n📊 RÉSULTATS:")
-    print(f"  Image: {os.path.basename(image_path)}")
-    print(f"  Classe: {classes[pred_idx]}")
-    print(f"  Confiance: {confidence:.1%}")
-    
-    # Top 3
-    top_3 = np.argsort(predictions[0])[-3:][::-1]
-    print("\n🏆 Top 3:")
-    for i, idx in enumerate(top_3):
-        prob = predictions[0][idx]
-        print(f"  {i+1}. {classes[idx]:20s} {prob:.1%}")
-    
-    # Visualisation
-    plt.figure(figsize=(10, 4))
-    
-    plt.subplot(1, 2, 1)
-    plt.imshow(img)
-    plt.title(f"{classes[pred_idx]}\n{confidence:.1%}")
-    plt.axis('off')
-    
-    plt.subplot(1, 2, 2)
-    colors = ['green' if i == pred_idx else 'blue' for i in range(len(classes))]
-    plt.barh(range(len(classes)), predictions[0], color=colors)
-    plt.yticks(range(len(classes)), classes, fontsize=9)
-    plt.xlabel('Probabilité')
-    plt.xlim(0, 1)
-    
-    plt.tight_layout()
-    plt.show()
+# ===============================
+# 2. CHARGER LE MODÈLE
+# ===============================
+def categorical_crossentropy_with_label_smoothing(y_true, y_pred, smoothing=0.1):
+    y_true = y_true * (1.0 - smoothing) + smoothing / tf.cast(tf.shape(y_pred)[-1], tf.float32)
+    return tf.keras.losses.categorical_crossentropy(y_true, y_pred)
 
-def main():
-    parser = argparse.ArgumentParser(description="Prédiction ResNet50")
-    parser.add_argument('--image', required=True, help="Chemin de l'image")
-    args = parser.parse_args()
-    
-    # Charger modèle
-    model, classes, img_size = load_model_and_info()
-    if model is None:
-        return
-    
-    # Prédiction
-    predict(args.image, model, classes, img_size)
+try:
+    model = tf.keras.models.load_model(
+        MODEL_PATH,
+        custom_objects={
+            "categorical_crossentropy_with_label_smoothing":
+            categorical_crossentropy_with_label_smoothing
+        }
+    )
+    print("✅ Modèle chargé avec succès")
+except:
+    model = tf.keras.models.load_model(MODEL_PATH)
+    print("⚠️ Modèle chargé sans custom_objects")
 
-if __name__ == "__main__":
-    main()
+# ===============================
+# 3. CHARGER ET PRÉPARER L'IMAGE
+# ===============================
+img = cv2.imread(IMAGE_PATH)
+
+if img is None:
+    raise ValueError("❌ Image non trouvée")
+
+img = cv2.resize(img, IMG_SIZE)
+img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+img = np.expand_dims(img, axis=0)
+img = preprocess_input(img.astype(np.float32))
+
+# ===============================
+# 4. PRÉDICTION
+# ===============================
+predictions = model.predict(img)[0]
+
+pred_idx = np.argmax(predictions)
+pred_class = CLASSES[pred_idx]
+confidence = predictions[pred_idx]
+
+# ===============================
+# 5. AFFICHAGE DES RÉSULTATS
+# ===============================
+print("\n🎯 RÉSULTAT DE LA PRÉDICTION")
+print(f"Classe prédite : {pred_class}")
+print(f"Confiance      : {confidence:.2%}")
+
+print("\n📊 Détails des probabilités :")
+for i, cls in enumerate(CLASSES):
+    print(f" - {cls} : {predictions[i]:.2%}")
